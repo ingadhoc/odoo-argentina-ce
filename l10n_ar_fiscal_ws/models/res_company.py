@@ -23,6 +23,7 @@ _logger = logging.getLogger(__name__)
 
 ARCA_TZ = pytz.timezone("America/Argentina/Buenos_Aires")
 TICKET_HOURS = 12
+TICKETS_CACHE = "l10n_ar_fiscal_ws_tickets"
 
 
 def _to_arca_time(value):
@@ -116,6 +117,10 @@ class ResCompany(models.Model):
         self.ensure_one()
         environment_type = self._get_environment_type()
         now = fields.Datetime.now()
+        # a ticket created in this transaction was committed by another cursor, so search can't see it
+        values = self.env.cr.cache.get(TICKETS_CACHE, {}).get((self.id, code, environment_type))
+        if values and values["expiration_time"] > now:
+            return self.env["l10n_ar.fiscal.ws.connection"].new(values)
         connection = self.l10n_ar_fiscal_connection_ids.search(
             [
                 ("company_id", "=", self.id),
@@ -153,8 +158,10 @@ class ResCompany(models.Model):
         # —un rechazo— el ticket tiene que sobrevivir igual; y con un cursor propio ese
         # rollback sigue deshaciendo el asiento, que es lo que _post da por sentado.
         with self.env.registry.cursor() as ticket_cr:
-            ticket_id = self.env(cr=ticket_cr)["l10n_ar.fiscal.ws.connection"].sudo().create(values).id
-        return self.env["l10n_ar.fiscal.ws.connection"].browse(ticket_id)
+            self.env(cr=ticket_cr)["l10n_ar.fiscal.ws.connection"].sudo().create(values)
+        # this transaction can't read the row committed by ticket_cr (REPEATABLE READ)
+        self.env.cr.cache.setdefault(TICKETS_CACHE, {})[(self.id, code, environment_type)] = dict(values)
+        return self.env["l10n_ar.fiscal.ws.connection"].new(values)
 
     def _sign_login_ticket_request(self, code, pkey, cert):
         """Build the login ticket request and sign it in PKCS7, as WSAA expects."""
