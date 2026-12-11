@@ -63,9 +63,36 @@ class TestFiscalWsSecurity(TestArCommon):
             patch(f"{RES_COMPANY}.call_service", return_value=("response", {})),
         ):
             connection = self.company._create_fiscal_ws_connection("wsfe", "homologation")
-        self.assertEqual(connection._auth_payload("plain")["token"], "token")
+            # read before leaving the test mode, whose cache invalidation wipes in-memory records
+            self.assertEqual(connection._auth_payload("plain")["token"], "token")
         with self.assertRaises(AccessError):
             connection.read(["token", "sign"])
+
+    def test_a_new_ticket_serves_the_whole_transaction(self):
+        self.env["ir.config_parameter"].set_param("l10n_ar_fiscal_ws.env_type", "homologation")
+        now = fields.Datetime.now()
+        login_answer = {
+            "token": "token",
+            "sign": "sign",
+            "generation_time": now,
+            "expiration_time": fields.Datetime.add(now, hours=12),
+        }
+        with (
+            self.enter_registry_test_mode(),
+            patch.object(type(self.company), "_sign_login_ticket_request", return_value=("signed", "1")),
+            patch.object(type(self.company), "_parse_login_ticket_response", return_value=login_answer),
+            patch(f"{RES_COMPANY}.build_client", return_value=(None, None)),
+            patch(f"{RES_COMPANY}.call_service", return_value=("response", {})) as login,
+        ):
+            first = self.company._get_fiscal_ws_connection("wsfe")
+            self.assertEqual(first._auth_payload("plain")["token"], "token")
+            # in production the ticket is committed by another cursor, invisible to this transaction
+            self.env.cr.execute("DELETE FROM l10n_ar_fiscal_ws_connection")
+            self.env.invalidate_all()
+            second = self.company._get_fiscal_ws_connection("wsfe")
+            self.assertEqual(second._auth_payload("plain")["sign"], "sign")
+            self.assertTrue(second.service_url)
+        self.assertEqual(login.call_count, 1)
 
     def test_an_invoicing_user_cannot_create_or_change_tickets(self):
         connections = self.env["l10n_ar.fiscal.ws.connection"].with_user(self.invoicing_user)
