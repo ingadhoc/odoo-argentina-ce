@@ -63,9 +63,11 @@ class TestFiscalWsSecurity(TestArCommon):
             patch(f"{RES_COMPANY}.call_service", return_value=("response", {})),
         ):
             connection = self.company._create_fiscal_ws_connection("wsfe", "homologation")
-        self.assertEqual(connection._auth_payload("plain")["token"], "token")
-        with self.assertRaises(AccessError):
-            connection.read(["token", "sign"])
+            # the ticket comes back in memory (see res_company.py): use it right away,
+            # as _call_payload does, before leaving the block invalidates the cache
+            self.assertEqual(connection._auth_payload("plain")["token"], "token")
+            with self.assertRaises(AccessError):
+                connection.read(["token", "sign"])
 
     def test_an_invoicing_user_cannot_create_or_change_tickets(self):
         connections = self.env["l10n_ar.fiscal.ws.connection"].with_user(self.invoicing_user)
